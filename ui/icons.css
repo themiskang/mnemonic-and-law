@@ -1,0 +1,41 @@
+/* [INPUT]: 本地 Bootstrap Icons 字体。
+ * [OUTPUT]: 当前站点使用的图标字形。
+ * [POS]: ui 的离线图标资源。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md */
+@font-face{font-family:StudioIcons;src:url(icons.woff2) format("woff2");font-display:block}
+.bi{display:inline-flex;align-items:center;justify-content:center;flex:none;font:normal 1em/1 StudioIcons;speak:never}
+.bi-arrow-right::before { content: "\f138"; }
+.bi-arrows-collapse::before { content: "\f14b"; }
+.bi-arrows-expand::before { content: "\f14c"; }
+.bi-bank::before { content: "\f62e"; }
+.bi-book::before { content: "\f194"; }
+.bi-bookmark::before { content: "\f1a2"; }
+.bi-bookmark-star::before { content: "\f19f"; }
+.bi-briefcase::before { content: "\f1cc"; }
+.bi-check2::before { content: "\f272"; }
+.bi-chevron-down::before { content: "\f282"; }
+.bi-chevron-right::before { content: "\f285"; }
+.bi-circle-half::before { content: "\f288"; }
+.bi-collection::before { content: "\f2cc"; }
+.bi-collection-play::before { content: "\f2cb"; }
+.bi-diagram-3::before { content: "\f2ee"; }
+.bi-download::before { content: "\f30a"; }
+.bi-files::before { content: "\f3c2"; }
+.bi-globe2::before { content: "\f3ef"; }
+.bi-journal-bookmark::before { content: "\f43d"; }
+.bi-journal-check::before { content: "\f43e"; }
+.bi-journal-text::before { content: "\f444"; }
+.bi-keyboard::before { content: "\f451"; }
+.bi-list-ul::before { content: "\f478"; }
+.bi-moon::before { content: "\f497"; }
+.bi-pencil::before { content: "\f4cb"; }
+.bi-people::before { content: "\f4d0"; }
+.bi-pie-chart::before { content: "\f4e9"; }
+.bi-printer::before { content: "\f501"; }
+.bi-search::before { content: "\f52a"; }
+.bi-shield-check::before { content: "\f52f"; }
+.bi-shuffle::before { content: "\f544"; }
+.bi-sliders::before { content: "\f56b"; }
+.bi-sun::before { content: "\f5a2"; }
+.bi-three-dots::before { content: "\f5d4"; }
+.bi-x::before { content: "\f62a"; }
