@@ -1,5 +1,5 @@
-/* [INPUT]: index.html 的口诀卡、工具面板、URL 哈希和 localStorage 学习记录。
- * [OUTPUT]: 卡片索引支持搜索、键盘抽背和学习状态更新。路由切换口诀与法规视图。
+/* [INPUT]: index.html 的口诀卡、原生弹窗、URL 哈希和 localStorage 学习记录。
+ * [OUTPUT]: 口诀搜索、键盘抽背、多行笔记和学习记录。路由切换口诀与法规视图。
  * [POS]: ui 的口诀交互模块。navigation.js 的导航快捷入口触发本模块的工具按钮。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md */
 (function(){
@@ -141,14 +141,11 @@
       syncCardStar(uid);
       if(starOnly) applyFilter();
     }else if(button === card.noteBtnEl){
-      let value = prompt("为这张口诀添加笔记（留空删除）：", notes[uid] || "");
-      if(value === null) return;
-      value = value.trim();
-      if(value) notes[uid] = value;
-      else delete notes[uid];
-      writeStorage(KEY_NOTE, JSON.stringify(notes));
-      syncCardNote(uid);
-      if(curQuery.trim()) applyFilter();
+      noteCardId = uid;
+      notePreview.textContent = card.jueText;
+      noteInput.value = notes[uid] || "";
+      button.focus({preventScroll: true});
+      openModal(noteMask);
     }
   });
   // 卡片折叠。手动展开独立于搜索命中解释的临时展开。
@@ -678,42 +675,49 @@
       if(readId === backupReadId) setImportStatus("导入失败，无法读取或识别此 JSON 文件。");
     }
   });
-  // 四个面板共用关闭流程，兼容 div 遮罩和原生 dialog。
+  // 原生弹窗接管遮罩、Escape 和焦点归还。
   const helpMask = byId("help-mask");
-  const masks = [quizMask, statsMask, exportMask, helpMask];
-  const modalOpeners = new WeakMap();
-  function isNativeDialog(mask){ return typeof mask.showModal === "function"; }
-  function isModalOpen(mask){ return isNativeDialog(mask) ? mask.open : !mask.hidden; }
+  const noteMask = byId("note-mask");
+  const noteInput = byId("note-input");
+  const notePreview = byId("note-preview");
+  let noteCardId;
+  const masks = [quizMask, statsMask, exportMask, helpMask, noteMask];
+  function isModalOpen(mask){ return mask.open; }
   function openModal(mask){
     if(isModalOpen(mask)) return;
-    mask.hidden = false;
-    const native = isNativeDialog(mask);
-    if(native) mask.showModal();
-    else modalOpeners.set(mask, document.activeElement);
-    if(mask === quizMask) quizJue.focus({preventScroll: true});
-    else if(!native) mask.querySelector("button").focus({preventScroll: true});
-  }
-  function finishModalClose(mask){
-    mask.hidden = true;
-    if(mask === quizMask) cancelQuizNext();
     if(mask === exportMask) resetImport();
+    mask.showModal();
+    if(mask === quizMask) quizJue.focus({preventScroll: true});
+    if(mask === noteMask) noteInput.focus({preventScroll: true});
   }
   function closeModal(mask){
-    if(!isModalOpen(mask)) return;
-    if(isNativeDialog(mask)){
-      mask.close();
-    }else{
-      const opener = modalOpeners.get(mask);
-      if(opener && mask.contains(document.activeElement)) opener.focus({preventScroll: true});
-      modalOpeners.delete(mask);
-    }
-    finishModalClose(mask);
+    if(isModalOpen(mask)) mask.close();
   }
   masks.forEach(function(mask){
     byId(mask.id.replace("-mask", "-close")).onclick = function(){ closeModal(mask); };
-    mask.addEventListener("click", function(e){ if(e.target === mask) closeModal(mask); });
-    mask.addEventListener("cancel", function(e){ e.preventDefault(); closeModal(mask); });
-    mask.addEventListener("close", function(){ if(!mask.open && !mask.hidden) finishModalClose(mask); });
+    mask.addEventListener("close", function(){
+      if(mask.open) return;
+      if(mask === quizMask) cancelQuizNext();
+      if(mask === exportMask) resetImport();
+    });
+  });
+  function saveNote(){
+    if(!noteMask.open || !noteCardId) return;
+    const value = noteInput.value.trim();
+    if(value) notes[noteCardId] = value;
+    else delete notes[noteCardId];
+    writeStorage(KEY_NOTE, JSON.stringify(notes));
+    syncCardNote(noteCardId);
+    closeModal(noteMask);
+    if(curQuery.trim()) applyFilter();
+  }
+  byId("note-save").onclick = saveNote;
+  byId("note-cancel").onclick = function(){ closeModal(noteMask); };
+  byId("note-clear").onclick = function(){ noteInput.value = ""; saveNote(); };
+  noteMask.addEventListener("keydown", function(e){
+    if(e.key !== "Enter" || e.isComposing || !(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault();
+    saveNote();
   });
   byId("btn-help").onclick = function(){ openModal(helpMask); };
   // 抽背快捷键与全局快捷键共用一次 Escape 处理。
@@ -725,11 +729,7 @@
       target.matches("textarea,select,input:not([type=checkbox],[type=radio],[type=button],[type=submit],[type=reset])");
     const openMasks = masks.filter(isModalOpen);
     if(e.key === "Escape"){
-      const overlays = openMasks.filter(function(mask){ return !isNativeDialog(mask); });
-      if(overlays.length){
-        e.preventDefault();
-        overlays.forEach(closeModal);
-      }else if(!openMasks.length && typing) target.blur();
+      if(!openMasks.length && typing) target.blur();
       return;
     }
     if(openMasks.length === 1 && openMasks[0] === quizMask && !typing &&
