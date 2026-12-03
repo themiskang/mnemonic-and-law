@@ -3,7 +3,7 @@
  * [POS]: ui 的离线图标资源。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md */
 @font-face{font-family:StudioIcons;src:url(icons.woff2) format("woff2");font-display:block}
-.bi{display:inline-flex;align-items:center;justify-content:center;flex:none;font:normal 1em/1 StudioIcons;speak:never}
+.bi{display:inline-flex;align-items:center;justify-content:center;flex:none;font:normal 1em/1 StudioIcons}
 .bi-arrow-right::before { content: "\f138"; }
 .bi-arrows-collapse::before { content: "\f14b"; }
 .bi-arrows-expand::before { content: "\f14c"; }
