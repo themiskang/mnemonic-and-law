@@ -776,7 +776,7 @@ function verifyCss(document) {
   assert.doesNotMatch(read('ui/icons.css'), /speak\s*:\s*never\b/i);
 }
 function verifyDocs() {
-  const entries = dir => readdirSync(new URL('../' + dir, import.meta.url)).filter(name => !['.DS_Store', '.git'].includes(name));
+  const entries = dir => readdirSync(new URL('../' + dir, import.meta.url)).filter(name => !['.DS_Store', '.git', '.worktreeinclude', 'orca.yaml'].includes(name));
   for (const dir of ['', 'ui/', 'laws/']) {
     const doc = read(dir + 'AGENTS.md');
     const documented = [...doc.matchAll(/^- ([\w.\u4e00-\u9fff-]+)\/? /gm)].map(([, name]) => name);
