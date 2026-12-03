@@ -501,7 +501,7 @@ function verifyRecoveredLinks(site, manifest) {
     }
     (law.toc || []).forEach(checkToc);
   }
-  assert.deepEqual(recovered, { local: 162, cross: 110, toc: 397, noToc: 127, empty: 12 });
+  assert.deepEqual(recovered, { local: 162, cross: 110, toc: 397, noToc: 127, empty: 0 });
   return recovered;
 }
 
