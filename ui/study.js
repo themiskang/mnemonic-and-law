@@ -1,5 +1,5 @@
 /* [INPUT]: index.html 的口诀卡、工具面板、URL 哈希和 localStorage 学习记录。
- * [OUTPUT]: 卡片索引支持搜索、抽背和学习状态更新。路由切换口诀与法规视图。
+ * [OUTPUT]: 卡片索引支持搜索、键盘抽背和学习状态更新。路由切换口诀与法规视图。
  * [POS]: ui 的口诀交互模块。navigation.js 的导航快捷入口触发本模块的工具按钮。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md */
 (function(){
@@ -368,10 +368,10 @@
   });
   systemTheme.addEventListener("change", syncTheme);
   syncTheme();
-
   // 抽背只使用弹窗的科目和掌握状态筛选。
   const quizMask = byId("quiz-mask");
   const quizJue = byId("quiz-jue");
+  quizJue.tabIndex = -1;
   const quizYi = byId("quiz-yi");
   const quizSrc = byId("quiz-src");
   const quizSubj = byId("quiz-subj");
@@ -420,12 +420,14 @@
   function showQuiz(emptyMessage){
     cancelQuizNext();
     quizCur = pickRandom();
+    const moveFocus = !quizCur && quizActions.includes(document.activeElement);
     quizActions.forEach(function(button){ button.disabled = !quizCur; });
     quizYi.hidden = true;
     if(!quizCur){
       quizSubj.textContent = quizYi.textContent = quizSrc.textContent = "";
       quizCount.textContent = "0 张可抽";
       quizJue.textContent = emptyMessage || "当前范围没有可抽的卡片。切换科目或调整掌握状态筛选。";
+      if(moveFocus) quizJue.focus({preventScroll: true});
       updateQuizMark();
       return;
     }
@@ -454,7 +456,7 @@
   skipDone.onchange = function(){ if(skipDone.checked) onlyDone.checked = false; restartQuiz(); };
   onlyDone.onchange = function(){ if(onlyDone.checked) skipDone.checked = false; restartQuiz(); };
   byId("btn-quiz").onclick = function(){
-    if(curFilter !== "all") selectQuizRange(curFilter);
+    selectQuizRange(curFilter);
     restartQuiz();
     openModal(quizMask);
   };
@@ -685,12 +687,11 @@
   function openModal(mask){
     if(isModalOpen(mask)) return;
     mask.hidden = false;
-    if(isNativeDialog(mask)){
-      mask.showModal();
-    }else{
-      modalOpeners.set(mask, document.activeElement);
-      mask.querySelector("button").focus({preventScroll: true});
-    }
+    const native = isNativeDialog(mask);
+    if(native) mask.showModal();
+    else modalOpeners.set(mask, document.activeElement);
+    if(mask === quizMask) quizJue.focus({preventScroll: true});
+    else if(!native) mask.querySelector("button").focus({preventScroll: true});
   }
   function finishModalClose(mask){
     mask.hidden = true;
@@ -731,13 +732,15 @@
       }else if(!openMasks.length && typing) target.blur();
       return;
     }
-    if(isModalOpen(quizMask) && quizMask.contains(target) && !typing){
-      if(e.key === "ArrowRight" || (e.key === "Enter" && !target.closest("button,input"))){
+    if(openMasks.length === 1 && openMasks[0] === quizMask && !typing &&
+       (target === document.body || target === document.documentElement || quizMask.contains(target))){
+      const interactive = target.closest("button,input,select,textarea,a,[role='button']");
+      if(e.key === "ArrowRight" || (e.key === "Enter" && !interactive)){
         e.preventDefault();
         quizNext.click();
-      }else if(e.key === " " && !target.closest("button,input")){
+      }else if((e.code === "Space" || e.key === " ") && !interactive){
         e.preventDefault();
-        quizShow.click();
+        if(quizYi.hidden) quizShow.click();
       }
       return;
     }
@@ -754,7 +757,6 @@
   }
   syncCards();
   updateCount();
-
   // 双视图路由。法规条文锚点由法规模块定位。
   const studyView = byId("view-koujue");
   const lawsView = byId("view-laws");
