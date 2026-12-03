@@ -1,23 +1,26 @@
 /*
  * [INPUT]: index.html 的站点导航、科目卡和法规工作区。
- * [OUTPUT]: 主题、布局、封面装饰和响应式交互状态。
- * [POS]: 覆盖 reader.css 的通用布局，保留卡片和法规正文的结构样式。
+ * [OUTPUT]: 主题、响应式布局、交互状态及两页的打印样式。
+ * [POS]: 在 reader.css 的阅读组件基础上定义站点外观与纸面布局。
  * [PROTOCOL]: Update this header on change, then check AGENTS.md
  */
 :root {
   --bg:#f4f6f3; --panel:#fff; --card:#fff; --panel2:#f5f7f4;
   --ink:#192b25; --sub:#50635a; --line:#dce5de;
   --brand:#245849; --brand-ink:#245849; --wash:#e9f2eb;
+  --star-ink:#80500d; --warn-ink:#b81d62;
   --hero:#193b32; --hero-light:#c7d8ca; --gold:#e6c999;
   --rail:212px; --top:62px; --pad:clamp(20px, 3vw, 46px);
   --serif:"Songti SC","Noto Serif CJK SC","SimSun",serif;
   --shadow:0 12px 28px rgba(25,53,43,.11);
-  color-scheme:light;
+  color-scheme:light dark;
 }
+html[data-theme="light"] { color-scheme:light; }
 html[data-theme="dark"] {
   --bg:#14201b; --panel:#1c2b24; --card:#1c2b24; --panel2:#26372e;
   --ink:#edf4ee; --sub:#b3c5b9; --line:#3b5044;
   --brand:#326651; --brand-ink:#a6d4b7; --wash:#2d4738;
+  --star-ink:#e8a13a; --warn-ink:#f48fb1;
   --shadow:0 12px 28px rgba(0,0,0,.30);
   color-scheme:dark;
 }
@@ -83,7 +86,6 @@ a { color:inherit; }
 .size-row span { margin-right:auto; }
 .size-row button { border:1px solid var(--line); border-radius:5px; color:var(--ink); background:var(--panel2); padding:3px 6px; }
 #mobile-stats,#mobile-backup { display:none; }
-body.laws-mode #mobile-stats,body.laws-mode #mobile-backup { display:none; }
 .workspace { max-width:1360px; margin:auto; padding:30px var(--pad) 56px; }
 .hero {
   position:relative; isolation:isolate; overflow:hidden; display:flex; align-items:center;
@@ -215,8 +217,14 @@ body.laws-mode #mobile-stats,body.laws-mode #mobile-backup { display:none; }
 .kou .mark,.kou .star,.kou .note-btn { bottom:5px; width:36px; height:36px; font-size:15px; }
 .kou .star { right:51px; }
 .kou .note-btn { right:92px; }
-.src { white-space:normal; overflow-wrap:anywhere; }
-.kou-yi mark { background:#ffe7a6; color:#613e11; }
+.src {
+  white-space:normal; overflow-wrap:anywhere;
+  color:var(--brand-ink);
+  color:color-mix(in srgb, var(--accent) 55%, var(--ink));
+}
+.kou-jue mark,.kou-yi mark,.laws-p mark,.laws-res p mark,.laws-modal-p mark {
+  background:#ffe58a; color:#613e11; border-radius:3px; padding:0 2px;
+}
 [data-theme="dark"] .src,[data-theme="dark"] .note-slot .note-text { background:var(--wash); color:var(--brand-ink); }
 .quiz-panel { border-radius:12px; max-height:86dvh; }
 .quiz-opts { flex-wrap:wrap; gap:10px 18px; }
@@ -246,6 +254,9 @@ body.laws-mode #mobile-stats,body.laws-mode #mobile-backup { display:none; }
 .laws-sub.closed .laws-sub-arrow { transform:rotate(-90deg); }
 .laws-li.lazy { color:var(--ink); }
 .laws-li[aria-current] { background:var(--wash); color:var(--brand-ink); font-weight:700; }
+html[data-theme="dark"] .laws-badge.idx { background:#423315; color:#f6d494; }
+html[data-theme="dark"] .laws-badge.sh { background:#163a30; color:#9ee2ca; }
+html[data-theme="dark"] .laws-badge.ft { background:#1a334d; color:#a8d1ff; }
 .laws-right { max-height:none; overflow:visible; padding:clamp(15px,2.8vw,34px); scroll-margin-top:15px; overflow-wrap:anywhere; }
 body.law-detail .library-index { position:sticky; top:14px; }
 body.law-detail #view-laws .hero { display:none; }
@@ -272,6 +283,22 @@ body.law-detail #library-search { margin-top:0; }
 .reference-grid b,.reference-grid small { display:block; }
 .reference-grid small { color:var(--sub); font-size:11px; }
 .overview-link { display:inline-flex; align-items:center; gap:8px; margin-top:19px; color:var(--brand-ink); text-underline-offset:3px; }
+@media screen {
+  html[data-theme="dark"] .kou-jue mark,html[data-theme="dark"] .kou-yi mark,
+  html[data-theme="dark"] .laws-p mark,html[data-theme="dark"] .laws-res p mark,
+  html[data-theme="dark"] .laws-modal-p mark { background:#5c450d; color:#fff2b2; }
+
+  /* 筛选会缩短首个科目或隐藏它，筛选期间直接渲染结果。 */
+  .lookup:not(:has(#search:not(:placeholder-shown),.tb-btn.active,#reset-subject:not([hidden]))) + .reading-list .subject:nth-child(n+2) {
+    content-visibility:auto; contain-intrinsic-size:auto none auto 600px;
+  }
+}
+/* 大屏首屏可容纳更多条文，保持完整渲染。 */
+@media screen and (max-height:1080px) {
+  .laws-right .laws-art:nth-of-type(n+15) {
+    content-visibility:auto; contain-intrinsic-size:auto none auto 120px;
+  }
+}
 @media (max-width:1190px) {
   .subject-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
@@ -321,14 +348,28 @@ body.law-detail #library-search { margin-top:0; }
   /* 关闭按压位移与弹窗入场动画（保留透明度变化） */
   .tb-btn:active,.chip:active,.backtop:active,.kou .mark:active,.kou .star:active,
   .kou .note-btn:active,.quiz-actions .tb-btn:active,.nav-btn:active,
-  .hero-action:active,.hero-alt:active,.subject-tile:active{ transform:none !important; }
+  .hero-action:active,.hero-alt:active,.subject-tile:active,
+  .pane-tab:active,.utility:active,.rail-btn:active,.text-btn:active { transform:none !important; }
   .quiz-panel,.laws-modal{ animation:none !important; }
 }
 @media print {
-  .rail,.topbar,.hero,.index-section,.lookup,.library-index,#library-search,.quiz-mask,.laws-modal-mask { display:none !important; }
+  :root,html[data-theme="light"],html[data-theme="dark"] {
+    --bg:#fff; --panel:#fff; --card:#fff; --panel2:#f6f7f8;
+    --ink:#111; --sub:#444; --line:#ccc; --brand:#193b32; --brand-ink:#193b32; --wash:#f0f4f1;
+    --star-ink:#80500d; --warn-ink:#b81d62; --shadow:none;
+    color-scheme:light;
+  }
+  .rail,.topbar,.hero,.index-section,.lookup,.library-index,#library-search,.laws-top,
+  .quiz-mask,.laws-modal-mask,.backtop,.kou .mark,.kou .star,.kou .note-btn,.kou-jue::after { display:none !important; }
   .shell { margin:0; }
   .workspace { padding:0; }
-  .kou { padding:5px 10px; }
-  .kou-jue::after { display:none; }
-  body.laws-mode .laws-grid { display:block; }
+  .subject,.kou,.laws-art { content-visibility:visible !important; }
+  .subject { margin-top:24px; }
+  .kou { padding:5px 10px; break-inside:avoid; }
+  .kou-jue { padding-right:0; }
+  .kou-yi { display:block; animation:none; }
+  .laws-grid { display:block; }
+  .laws-right { padding:0; border:0; }
+  .table-scroll { overflow:visible; }
+  .laws-table { min-width:0; }
 }
