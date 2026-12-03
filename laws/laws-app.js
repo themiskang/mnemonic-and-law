@@ -1,8 +1,8 @@
-/* [INPUT]: 法规清单与本地法规脚本。
+/* [INPUT]: 法规清单、本地法规脚本、位置哈希和搜索输入。
  * [OUTPUT]: 法规阅读、按需加载、条文检索、目录定位与引用弹窗。
- * [POS]: laws 的界面控制器。以清单标识统一分卷数据，兼容旧引用。
- * [PROTOCOL]: Update this header on change, then check AGENTS.md */
-/* laws-app.js — 法律法规库前端逻辑（独立 IIFE，与口诀页 JS 完全隔离）
+ * [POS]: laws 的界面控制器。以清单标识统一分卷数据。按视图保留阅读 DOM。
+ * [PROTOCOL]: Update this header on change, then check AGENTS.md
+ * laws-app.js — 法律法规库前端逻辑（独立 IIFE，与口诀页 JS 完全隔离）
  * 数据加载：<script> 标签按需注入（file:// 双击可用，零 fetch）
  * 路由：    #/laws / #/laws/<fid> / #/laws/<fid>/<anchor>
  *          短形式：#/laws/~<序号> / #/laws/~<序号>/<anchor>（序号按 manifest 顺序，
@@ -18,14 +18,17 @@
     manifestDirOf: Object.create(null), // fid -> 清单目录
     pathFid: Object.create(null),       // vault path -> fid
     fidAlias: Object.create(null),      // 分卷旧 fid -> 清单 fid
-    entries: [],          // 条文原文和对应锚点
+    entries: [],          // 条文可读文本和对应锚点
+    renderedFid: "",
+    viewMode: "",
     q: "",
     scope: "all",         // "all" 全库 | "law" 当前法规
     curFid: ""            // 当前打开的法规 fid（law 模式搜索范围）
   };
   var el = {};
   var loading = {};       // dir -> Promise
-
+  var isComposing = false;
+  var LAWS_HASH_RE = /^#\/laws(?:\/|$)/i;
   // ---------- 短链接：fid ↔ ~序号（按 manifest 固定顺序，1-based）----------
   // 目的：法规 fid 是完整中文标题，URL 编码后极长；对外分享用 #/laws/~12 这种短形式。
   // 长链接完全兼容，不作废。
@@ -39,7 +42,6 @@
     var key = /^\d+$/.test(input) ? "~" + input : input;
     return shortToFid[key] || state.fidAlias[input] || input;
   }
-
   // ---------- 左侧目录：目录组 → 八学科 ----------
   var SUBJECT_ORDER = ["总览", "刑法", "民法", "刑事诉讼法", "民事诉讼法",
     "行政法与行政诉讼法", "理论法", "三国法", "商经知"];
@@ -60,7 +62,6 @@
     "商法总览": "商经知", "经济法总览": "商经知", "知识产权法总览": "商经知",
     "劳动法总览": "商经知", "环境资源法总览": "商经知"
   };
-
   // ---------- 工具 ----------
   function esc(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -72,6 +73,15 @@
   }
   function normKey(s) { return String(s).replace(/\s+/g, ""); }
   function blockId(block, index) { return block.id || "p" + (index + 1); }
+  function groupByKey(list, fn) {
+    if (typeof Object.groupBy === "function") return Object.groupBy(list, fn);
+    var groups = Object.create(null);
+    for (var i = 0; i < list.length; i++) {
+      var key = fn(list[i], i);
+      (groups[key] = groups[key] || []).push(list[i]);
+    }
+    return groups;
+  }
   function debounce(fn, ms) {
     var t = null;
     return function () { var a = arguments, c = this; clearTimeout(t); t = setTimeout(function () { fn.apply(c, a); }, ms); };
@@ -96,17 +106,17 @@
       });
     });
   }
-
   // ---------- 按目录读取，保留 file:// 离线入口 ----------
   function scriptData(path, read) {
     return new Promise(function(resolve, reject){
       var script = document.createElement("script");
       script.src = path;
-      script.onload = function(){
+      script.onload = script.onerror = function(e){
+        script.remove();
+        if (e.type === "error") { reject(new Error("无法读取 " + path)); return; }
         var data = read();
         if(data) resolve(data); else reject(new Error("数据缺失"));
       };
-      script.onerror = function(){ reject(new Error("无法读取 " + path)); };
       document.head.appendChild(script);
     });
   }
@@ -122,10 +132,13 @@
       var rows = law.type === "law" ? law.articles : law.blocks;
       (rows || []).forEach(function(row, index){
         var text = law.type === "law" ? (row.num || "") + (row.title || "") + (row.paras || []).join("") : row.text;
-        if(text) state.entries.push({fid:fid, id:blockId(row, index), text:text, query:text.toLowerCase(), num:row.num || ""});
+        if (!text) return;
+        text = stripWikiMarkup(text);
+        state.entries.push({fid:fid, id:blockId(row, index), text:text, query:text.toLowerCase(), num:row.num || ""});
       });
     });
     state.loadedDirs[dir] = 1;
+    if (state.manifest.order.every(function (d) { return state.loadedDirs[d]; })) state.allLoaded = true;
     el.left.querySelectorAll(".laws-li.lazy").forEach(function (a) {
       if (a.dataset.dir === dir) a.classList.remove("lazy");
     });
@@ -152,19 +165,14 @@
     }
     return state.loadingAll;
   }
-
   // ---------- 渲染：左列表（按八学科分组，总览置顶）----------
   // 所有"X总览"散件（不论学科）一律归到「总览」组，不再分散到各学科
   // 「总览」组按子目录折叠：法律法规总览放最前 + 其他分科总览放 laws-sub
   function renderLeft() {
-    var bucket = {}; // sub -> [manifest items]
-    (state.manifest.order || []).forEach(function (d) {
-      (state.manifest.groups[d] || []).forEach(function (m) {
-        var s = SUBJECT_MAP[d] || d;
-        (bucket[s] = bucket[s] || []).push({ law: m, dir: d });
-      });
+    var items = (state.manifest.order || []).flatMap(function (dir) {
+      return (state.manifest.groups[dir] || []).map(function (law) { return { law: law, dir: dir }; });
     });
-
+    var bucket = groupByKey(items, function (item) { return SUBJECT_MAP[item.dir] || item.dir; });
     // 「分科总览」fid → 所属学科（用于「总览」组内按学科排序 + 学组徽标）
     var OVERVIEW_SUBJ = {
       "刑事附件总览": "刑法", "刑法总览": "刑法", "量刑总览": "刑法", "罪名解释总览": "刑法",
@@ -178,8 +186,8 @@
       "环境资源法总览": "商经知",
       "民法典总览": "民法"
     };
-
-    function liHtml(m, dir) {
+    function itemHtml(item) {
+      var m = item.law, dir = item.dir;
       var badge = m.type === "index" ? '<span class="laws-badge idx">索引</span>'
         : m.type === "short" ? '<span class="laws-badge sh">短</span>'
         : m.type === "fulltext" ? '<span class="laws-badge ft">全文</span>' : "";
@@ -187,55 +195,34 @@
         '" data-fid="' + esc(m.fid) + '" data-dir="' + esc(dir) + '">' +
         badge + '<span>' + esc(m.title) + '</span></a>';
     }
-    function itemHtml(item) { return liHtml(item.law, item.dir); }
-
     var html = "";
     SUBJECT_ORDER.forEach(function (sub) {
-      var laws = bucket[sub] || [];
-      if (!laws.length) return;
-
+      var laws = bucket[sub];
+      if (!laws) return;
+      // 学组默认折叠。普通学组平铺法规。
+      html += '<div class="laws-grp closed"><div class="laws-grp-h" data-subj="' + esc(sub) + '">' +
+        '<span class="laws-grp-arrow">▾</span>' + esc(sub) + ' <em>' + laws.length + '</em></div><div class="laws-grp-list">';
       // 「总览」组特殊布局：法律法规总览置顶 + 14 个分科总览按学科 laws-sub 展开平铺
       // （子目录默认全部展开，用户进站可见全 8 学科总览）
       if (sub === "总览") {
-        var main = null, others = [];
-        for (var i = 0; i < laws.length; i++) {
-          if (laws[i].law.fid === "法律法规总览") main = laws[i];
-          else others.push(laws[i]);
-        }
-        var bySubj = {};
-        others.forEach(function (item) {
-          var s = OVERVIEW_SUBJ[item.law.fid] || "其他";
-          (bySubj[s] = bySubj[s] || []).push(item);
+        var bySubj = groupByKey(laws, function (item) {
+          var fid = item.law.fid;
+          return fid === "法律法规总览" ? "总览" : OVERVIEW_SUBJ[fid] || "其他";
         });
+        var main = bySubj["总览"];
+        if (main) html += itemHtml(main[main.length - 1]);
         // 按 SUBJECT_ORDER 顺序展开各 laws-sub（默认 expanded）
-        html += '<div class="laws-grp closed"><div class="laws-grp-h" data-subj="总览">' +
-          '<span class="laws-grp-arrow">▾</span>总览 <em>' + laws.length + '</em></div><div class="laws-grp-list">';
-        if (main) html += itemHtml(main);
-        SUBJECT_ORDER.forEach(function (s) {
-          if (s === "总览") return;
+        SUBJECT_ORDER.slice(1).concat("其他").forEach(function (s) {
           var ls = bySubj[s];
-          if (!ls || !ls.length) return;
-          ls.sort(function (a, b) { return a.law.fid.localeCompare(b.law.fid, "zh"); });
+          if (!ls) return;
+          if (s !== "其他") ls.sort(function (a, b) { return a.law.fid.localeCompare(b.law.fid, "zh"); });
           html += '<div class="laws-sub"><div class="laws-sub-h" data-subj="' + esc(s) + '">' +
             '<span class="laws-sub-arrow">▾</span>' + esc(s) + ' <em>' + ls.length + '</em></div><div class="laws-sub-list">';
-          html += ls.map(itemHtml).join("");
-          html += '</div></div>';
+          html += ls.map(itemHtml).join("") + '</div></div>';
         });
-        if (bySubj["其他"] && bySubj["其他"].length) {
-          html += '<div class="laws-sub"><div class="laws-sub-h" data-subj="其他">' +
-            '<span class="laws-sub-arrow">▾</span>其他 <em>' + bySubj["其他"].length + '</em></div><div class="laws-sub-list">';
-          html += bySubj["其他"].map(itemHtml).join("");
-          html += '</div></div>';
-        }
-        html += '</div></div>';
-        return;
+      } else {
+        html += laws.map(itemHtml).join("");
       }
-
-      // 普通学组平铺（默认折叠）
-      var open = " closed";
-      html += '<div class="laws-grp' + open + '"><div class="laws-grp-h" data-subj="' + esc(sub) + '">' +
-        '<span class="laws-grp-arrow">▾</span>' + esc(sub) + ' <em>' + laws.length + '</em></div><div class="laws-grp-list">';
-      html += laws.map(itemHtml).join("");
       html += "</div></div>";
     });
     el.left.innerHTML = html;
@@ -250,7 +237,6 @@
   function dirOfFid(fid) {
     return state.dirOf[fid] || state.manifestDirOf[fid] || "";
   }
-
   // ---------- 渲染：法规阅读 ----------
   function renderLaw(fid) {
     var law = state.lawData[fid];
@@ -262,12 +248,11 @@
     var toc = hasBody ? renderToc(law.toc || [], fid, 0) : { html: "", anchor: null };
     midHtml += toc.html;
     if (!toc.anchor && hasBody && sections.length) {
-      midHtml += '<div class="laws-sec-tree">';
-      sections.forEach(function (s) {
+      midHtml += '<div class="laws-sec-tree">' + sections.map(function (s) {
         var pad = s.kind === "编" || s.kind === "分编" ? 0 : s.kind === "章" ? 12 : s.kind === "节" ? 24 : 36;
-        midHtml += '<a class="laws-sec" href="#/laws/' + esc(shortOf(fid)) + "/" + esc(s.id) + '" style="padding-left:' + pad + 'px">' + esc(s.label) + "</a>";
-      });
-      midHtml += "</div>";
+        return '<a class="laws-sec" href="#/laws/' + esc(shortOf(fid)) + "/" + esc(s.id) +
+          '" data-anchor="' + esc(s.id) + '" style="padding-left:' + pad + 'px">' + esc(s.label) + "</a>";
+      }).join("") + "</div>";
     }
     el.mid.hidden = !(hasBody && (toc.anchor || sections.length));
     el.mid.innerHTML = midHtml;
@@ -278,8 +263,7 @@
       body = '<div class="laws-ph">该法规当前仅收录目录与元信息，正文条文暂未导入。</div>';
     } else if (law.type === "law") {
       // 按章节顺序输出：每节先出 banner（锚点容器）再出该节条文，保证编/章/节任意目录项都能定位
-      var artBySec = {};
-      articles.forEach(function (a) { (artBySec[a.sec || ""] = artBySec[a.sec || ""] || []).push(a); });
+      var artBySec = groupByKey(articles, function (a) { return a.sec || ""; });
       var artHtml = function (a) {
         return '<article class="laws-art" id="l-' + esc(fid) + "-" + esc(a.id) + '">' +
           (a.num ? '<span class="laws-num">' + esc(a.num) + "</span>" : "") +
@@ -317,7 +301,8 @@
       var children = renderToc(n.children || [], fid, depth + 1);
       var anchor = tocAnchor(n.target, fid, n.label) || children.anchor;
       var label = esc(n.label);
-      var item = anchor ? '<a href="#/laws/' + esc(shortOf(fid)) + "/" + esc(anchor) + '">' + label + "</a>"
+      var item = anchor ? '<a class="laws-sec" href="#/laws/' + esc(shortOf(fid)) + "/" + esc(anchor) +
+        '" data-anchor="' + esc(anchor) + '">' + label + "</a>"
         : '<span class="laws-toc-label">' + label + "</span>";
       html += '<div class="laws-toc-item" style="padding-left:' + (depth * 14 + 8) + 'px">' +
         item + "</div>" + children.html;
@@ -391,9 +376,13 @@
     }
     return html + "</tbody></table>";
   }
-
   // ---------- wikilink 解析 ----------
   var WLINK_RE = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+  function stripWikiMarkup(s) {
+    return s.replace(/\\\|/g, "|").replace(WLINK_RE, function (_, target, label) {
+      return label || target.split("#")[0].split("/").pop() || target.split("#").pop().replace(/^\^/, "");
+    });
+  }
   function cnToInt(str) {
     if (/^\d+$/.test(str)) return Number(str);
     var digits = "零一二三四五六七八九";
@@ -509,7 +498,6 @@
       }
     });
   }
-
   // ---------- 链接弹窗（模态框，支持拖拽 / 遮罩关闭 / 关闭按钮）----------
   var modalEl = null;
   function initModal() {
@@ -545,11 +533,13 @@
   }
   function openModal(fid, anchor) {
     if (!modalEl || !modalEl.mask) return;
-    if (state.lawData[fid]) { renderModal(fid, anchor); return; }
     var dir = dirOfFid(fid);
-    if (!dir) { renderModal(fid, anchor); return; }
-    loadDir(dir).then(function () { renderModal(fid, anchor); }).catch(function () {
-      showModal("加载法规失败", '<p class="laws-modal-p">无法读取目标法规，请稍后重试。</p>');
+    if (state.lawData[fid] || !dir) return renderModal(fid, anchor);
+    var h = location.hash;
+    loadDir(dir).then(function () {
+      if (location.hash === h) renderModal(fid, anchor);
+    }).catch(function () {
+      if (location.hash === h) showModal("加载法规失败", '<p class="laws-modal-p">无法读取目标法规，请稍后重试。</p>');
     });
   }
   function renderModal(fid, anchor) {
@@ -593,7 +583,6 @@
     modalEl.mask.hidden = false;
     modalEl.body.scrollTop = 0;
   }
-
   // ---------- 搜索 UI ----------
   var resultLimit = 60;
   function updateSearchInfo() {
@@ -603,26 +592,28 @@
       : "全库收录 " + Object.values(state.manifest.groups).reduce(function(n,list){return n + list.length;},0) + " 份资料";
   }
   async function doSearch(q, limit) {
+    if (isComposing || !LAWS_HASH_RE.test(location.hash || "")) return;
     state.q = q;
     if(!q){ route(); return; }
+    state.viewMode = "search";
     if(state.scope === "all" && !state.allLoaded){
       el.right.textContent = "正在加载全库条文…";
       try{ await loadAll(); }
       catch(e){ if(state.q === q) el.right.textContent = "读取失败，请点击「加载全库」重试。"; return; }
     }
-    if(state.q !== q || el.q.value.trim() !== q || !document.body.classList.contains("laws-mode")) return;
-    var term = q.toLowerCase();
+    if(isComposing || state.q !== q || el.q.value.trim() !== q || !LAWS_HASH_RE.test(location.hash || "")) return;
+    var terms = q.toLowerCase().split(/\s+/);
     var hits = state.entries.filter(function(row){
-      return (state.scope === "all" || row.fid === state.curFid) && row.query.includes(term);
+      return (state.scope === "all" || row.fid === state.curFid) && terms.every(function (term) { return row.query.includes(term); });
     });
     var pageSize = limit || resultLimit;
     var html = '<div class="laws-res-head">匹配 ' + hits.length + ' 条</div>';
     if(!hits.length) html += '<div class="laws-ph">没有匹配的条文。请缩短关键词或更换搜索范围。</div>';
     hits.slice(0,pageSize).forEach(function(row){
-      var pos = row.query.indexOf(term);
-      var frag = row.text.slice(Math.max(0,pos-18), pos + q.length + 38);
+      var pos = row.query.indexOf(terms[0]);
+      var frag = row.text.slice(Math.max(0,pos-18), pos + terms[0].length + 38);
       html += '<a class="laws-res" href="#/laws/' + encodeURIComponent(shortOf(row.fid)) + '/' + encodeURIComponent(row.id) + '"><b>' +
-        esc(state.lawData[row.fid].title) + '</b> <span class="laws-res-num">' + esc(row.num) + '</span><p>' + highlight(frag,q) + '</p></a>';
+        esc(state.lawData[row.fid].title) + '</b> <span class="laws-res-num">' + esc(row.num) + '</span><p>' + highlight(frag,terms) + '</p></a>';
     });
     el.right.innerHTML = html;
     if(pageSize < hits.length){
@@ -656,15 +647,15 @@
     });
     return out + esc(text.slice(last));
   }
-
   // ---------- 路由 ----------
   function route() {
     var h = location.hash || "";
-    if (h.indexOf("/laws") < 0) return; // 不在法规视图
+    if (!LAWS_HASH_RE.test(h)) return; // 不在法规视图
     document.body.classList.add("laws-mode");
     if(!el.left.firstElementChild) renderLeft();
-    var parts = h.replace("#/laws", "").replace(/^\//, "").split("/").filter(Boolean);
+    var parts = h.replace(/^#\/laws\/?/i, "").split("/").filter(Boolean);
     if (!parts.length) {
+      state.viewMode = "home";
       el.mid.hidden = true;
       state.curFid = "";
       setScope("all");
@@ -675,26 +666,25 @@
     var fid = resolveShort(safeDecode(parts[0]));
     var anc = parts.length > 1 ? safeDecode(parts[1]) : "";
     var dir = dirOfFid(fid);
-    if (!dir) {
-      el.mid.hidden = true;
-      el.right.innerHTML = '<div class="laws-ph">未找到法规，请从左侧目录选择。</div>';
-      noteCurFid("");
-    } else if (state.loadedDirs[dir]) {
+    if (state.loadedDirs[dir]) {
       showLaw(fid, anc);
-      noteCurFid(fid);   // 当前法规（law 模式搜索范围）
-    } else {
-      el.scopeLaw.disabled = true;
-      el.mid.hidden = true;
-      el.right.textContent = "正在读取法规…";
-      loadDir(dir).then(function () {
-        if(location.hash !== h || state.q) return;
-        showLaw(fid, anc);
-        noteCurFid(fid);
-      }).catch(function () {
-        if(location.hash !== h) return;
-        el.right.innerHTML = '<div class="laws-ph">加载失败：' + esc(dir) + "</div>";
-      });
+      return noteCurFid(fid);   // 当前法规（law 模式搜索范围）
     }
+    state.viewMode = "";
+    el.mid.hidden = true;
+    if (!dir) {
+      el.right.innerHTML = '<div class="laws-ph">未找到法规，请从左侧目录选择。</div>';
+      return noteCurFid("");
+    }
+    el.scopeLaw.disabled = true;
+    el.right.textContent = "正在读取法规…";
+    loadDir(dir).then(function () {
+      if(location.hash !== h || state.q) return;
+      showLaw(fid, anc);
+      noteCurFid(fid);
+    }).catch(function () {
+      if(location.hash === h && !state.q) el.right.innerHTML = '<div class="laws-ph">加载失败：' + esc(dir) + "</div>";
+    });
     updateSearchInfo();
   }
   function noteCurFid(fid) {
@@ -705,49 +695,58 @@
     updateSearchInfo();
   }
   function showLaw(fid, anc) {
-    renderLaw(fid);
-    document.querySelectorAll(".laws-li[aria-current]").forEach(function(a){a.removeAttribute("aria-current");});
-    var link = Array.from(el.left.querySelectorAll(".laws-li")).find(function(a){return a.dataset.fid === fid;});
-    if(link) link.setAttribute("aria-current","page");
-    if(!anc) document.getElementById("library-search").scrollIntoView({behavior:"instant"});
-    if (anc) {
-      Array.from(el.mid.querySelectorAll("a")).forEach(function(a){
-        var current = a.hash === location.hash;
-        a.classList.toggle("cur",current);
-        if(current) a.setAttribute("aria-current","location");
-      });
-      var node = document.getElementById("l-" + fid + "-" + anc);
-      if (node) {
-        node.scrollIntoView({ block: "start" });
-        node.classList.add("flash");
-        setTimeout(function () { node.classList.remove("flash"); }, 1600);
-      }
+    if (state.viewMode !== "law" || state.renderedFid !== fid) {
+      renderLaw(fid);
+      state.renderedFid = fid;
+      state.viewMode = "law";
     }
+    el.left.querySelectorAll(".laws-li[aria-current]").forEach(function(a){a.removeAttribute("aria-current");});
+    var link = Array.from(el.left.querySelectorAll(".laws-li")).find(function(a){return a.dataset.fid === fid;});
+    if (link) {
+      link.setAttribute("aria-current", "page");
+      for (var group = link.parentElement; group !== el.left; group = group.parentElement) {
+        if (!group.matches(".laws-grp, .laws-sub")) continue;
+        group.classList.remove("closed");
+        group.firstElementChild.setAttribute("aria-expanded", "true");
+      }
+      link.scrollIntoView({ block: "nearest" });
+    }
+    el.mid.querySelectorAll("a[data-anchor]").forEach(function (a) {
+      var current = a.dataset.anchor === anc;
+      a.classList.toggle("cur", current);
+      if (current) a.setAttribute("aria-current", "location");
+      else a.removeAttribute("aria-current");
+    });
+    if (!anc) return document.getElementById("library-search").scrollIntoView({behavior:"instant"});
+    var node = document.getElementById("l-" + fid + "-" + anc);
+    if (!node) return;
+    node.scrollIntoView({ block: "start" });
+    node.classList.add("flash");
+    setTimeout(function () { node.classList.remove("flash"); }, 1600);
   }
   function onHash() {
-    var h = location.hash || "";
     state.q = ""; el.q.value = "";
-    if (h.indexOf("/laws") >= 0) {
-      document.body.classList.add("laws-mode");
-      route();
-    } else {
-      document.body.classList.remove("laws-mode");
-    }
+    if (LAWS_HASH_RE.test(location.hash || "")) return route();
+    document.body.classList.remove("laws-mode");
+    state.viewMode = "";
+    if (modalEl && modalEl.mask) modalEl.mask.hidden = true;
   }
-
   // ---------- 键盘 ----------
   function onKey(e) {
-    var inLaws = document.body.classList.contains("laws-mode");
-    if (inLaws && e.key === "/" && document.activeElement !== el.q) {
+    if (!document.body.classList.contains("laws-mode")) return;
+    if (e.key === "/") {
+      var target = e.target;
+      if (e.ctrlKey || e.metaKey || e.altKey || (target &&
+          (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable))) return;
       e.preventDefault();
       el.q.focus();
-    }
-    if (inLaws && e.key === "Escape") {
-      if (modalEl && modalEl.mask && !modalEl.mask.hidden) { modalEl.mask.hidden = true; return; }
-      el.q.blur();
+    } else if (e.key === "Escape") {
+      if (modalEl && modalEl.mask && !modalEl.mask.hidden) {
+        modalEl.mask.hidden = true;
+        e.stopPropagation();
+      } else el.q.blur();
     }
   }
-
   function setScope(s) {
     state.scope = s;
     el.scopeLaw.classList.toggle("active", s === "law");
@@ -758,7 +757,6 @@
     updateSearchInfo();
     if(el.q.value.trim()) doSearch(el.q.value.trim());
   }
-
   // ---------- 初始化 ----------
   function init() {
     el.left = document.getElementById("laws-left");
@@ -777,7 +775,10 @@
     el.scopeAll = document.getElementById("scope-all");
     if (el.scopeLaw) el.scopeLaw.onclick = function () { setScope("law"); };
     if (el.scopeAll) el.scopeAll.onclick = function () { setScope("all"); };
-    el.q.addEventListener("input", debounce(function () { doSearch(el.q.value.trim()); }, 200));
+    var searchInput = debounce(function () { if (!isComposing) doSearch(el.q.value.trim()); }, 200);
+    el.q.addEventListener("input", searchInput);
+    el.q.addEventListener("compositionstart", function () { isComposing = true; });
+    el.q.addEventListener("compositionend", function () { isComposing = false; searchInput(); });
     el.qclear.onclick = function () { el.q.value = ""; doSearch(""); el.q.focus(); };
     el.right.addEventListener("click", function(e){
       var a = e.target.closest(".laws-res");
